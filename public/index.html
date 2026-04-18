@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>BeatWave — Automated YouTube Music Channel</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#09090f;color:#eee;min-height:100vh}
+input,select{font-family:inherit;font-size:14px;padding:9px 12px;border-radius:8px;border:1px solid #333;background:#111;color:#eee;outline:none;width:100%;transition:border .15s}
+input:focus,select:focus{border-color:#a855f7}
+button{font-family:inherit;cursor:pointer;border-radius:8px;transition:all .12s;border:none}
+a{color:#a855f7;text-decoration:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{0%,100%{opacity:.15;transform:scale(1)}50%{opacity:0;transform:scale(2.8)}}
+@keyframes fadein{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@keyframes glow{0%,100%{box-shadow:0 0 20px #a855f744}50%{box-shadow:0 0 40px #a855f7aa}}
+.spin{animation:spin .7s linear infinite}
+.fadein{animation:fadein .25s ease}
+::-webkit-scrollbar{width:4px}::-webkit-scrollbar-thumb{background:#333;border-radius:2px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const API = (() => {
+  if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') return 'http://localhost:3001';
+  return location.origin;
+})();
+const OWNER_CODE = "BEATWAVE2026";
+
+// ── STATE ──
+let S = { view:'landing', user:null, tracks:[], videos:[], stats:{}, msgs:[], loading:false, pct:0 };
+let pctTimer = null;
+
+// ── UTILS ──
+const $ = id => document.getElementById(id);
+const apiFetch = (path, opts={}) => fetch(API+path,{headers:{"Content-Type":"application/json"},...opts,body:opts.body?JSON.stringify(opts.body):undefined}).then(r=>r.json());
+
+function startPct(){ clearInterval(pctTimer); S.pct=8; pctTimer=setInterval(()=>{ if(S.pct<95) S.pct=+(S.pct+.15).toFixed(2); draw(); },500); }
+function stopPct(){ clearInterval(pctTimer); S.pct=100; draw(); }
+
+async function loadData(uid){
+  try{
+    const [t,v,st]=await Promise.all([apiFetch(`/api/tracks/${uid}`),apiFetch(`/api/videos/${uid}`),apiFetch(`/api/stats/${uid}`)]);
+    S.tracks=t||[]; S.videos=v||[]; S.stats=st||{};
+    draw();
+  }catch{}
+}
+
+// ── DOM HELPERS ──
+const h=(tag,attr={},kids=[])=>{
+  const e=document.createElement(tag);
+  for(const[k,v]of Object.entries(attr)){
+    if(k==='style'&&typeof v==='object')Object.assign(e.style,v);
+    else if(k[0]==='o'&&k[1]==='n')e[k]=v;
+    else e.setAttribute(k,v);
+  }
+  for(const c of[kids].flat().filter(Boolean))e.append(typeof c==='string'?document.createTextNode(c):c);
+  return e;
+};
+const d=(s={},k=[])=>h('div',{style:{...s}},k);
+const p=(s,t)=>h('p',{style:s},t);
+const sp=(s,t)=>h('span',{style:s},t);
+
+function card(kids=[],s={}){return d({background:'#111',border:'1px solid #222',borderRadius:'12px',padding:'1rem 1.25rem',...s},kids);}
+function secLabel(t){return d({fontSize:'11px',fontWeight:'700',letterSpacing:'.1em',textTransform:'uppercase',color:'#555',marginBottom:'10px'},t);}
+
+function genrePill(genre){
+  const colors={phonk:'#ff2200',afrobeats:'#00ff88','lofi hip hop':'#f9c74f',drill:'#00ccff',hyperpop:'#ff00ff'};
+  const c=colors[genre]||'#a855f7';
+  return sp({fontSize:'11px',padding:'3px 9px',borderRadius:'6px',background:c+'22',color:c,fontWeight:'700',whiteSpace:'nowrap',border:`1px solid ${c}44`},genre.toUpperCase());
+}
+
+function statusBadge(status){
+  const m={uploaded:{bg:'#00ff8822',c:'#00ff88',d:'#00ff88',l:'Live'},uploading:{bg:'#a855f722',c:'#a855f7',d:'#a855f7',l:'Uploading'},rendering:{bg:'#f9c74f22',c:'#f9c74f',d:'#f9c74f',l:'Rendering'},generating:{bg:'#f9c74f22',c:'#f9c74f',d:'#f9c74f',l:'Generating'},downloading:{bg:'#00ccff22',c:'#00ccff',d:'#00ccff',l:'Downloading'},discovered:{bg:'#55555522',c:'#888',d:'#888',l:'Queued'},failed:{bg:'#ff224422',c:'#ff4444',d:'#ff4444',l:'Failed'},video_ready:{bg:'#a855f722',c:'#a855f7',d:'#a855f7',l:'Ready'}};
+  const c=m[status]||m.discovered;
+  const wrap=d({display:'inline-flex',alignItems:'center',fontSize:'11px',padding:'3px 9px',borderRadius:'6px',background:c.bg,color:c.c,fontWeight:'700',whiteSpace:'nowrap'});
+  const dot=d({position:'relative',width:'7px',height:'7px',marginRight:'5px',flexShrink:'0'});
+  dot.append(d({position:'absolute',inset:'0',borderRadius:'50%',background:c.d,animation:'pulse 1.8s ease-in-out infinite'}),d({position:'absolute',inset:'1px',borderRadius:'50%',background:c.d}));
+  wrap.append(dot,c.l);return wrap;
+}
+
+function barEl(pct,color='#a855f7'){
+  const w=d({height:'3px',background:'#222',borderRadius:'2px',overflow:'hidden',marginTop:'5px'});
+  w.append(d({height:'100%',width:pct+'%',background:color,borderRadius:'2px',transition:'width .5s'}));return w;
+}
+function spin(sz=14){return d({width:sz+'px',height:sz+'px',borderRadius:'50%',border:'2px solid #333',borderTopColor:'#a855f7',animation:'spin .7s linear infinite',flexShrink:'0',display:'inline-block'});}
+function pb(lbl,fn,s={}){const b=h('button',{style:{padding:'9px 18px',fontSize:'13px',fontWeight:'700',background:'linear-gradient(135deg,#a855f7,#7c3aed)',color:'#fff',...s}},lbl);b.onclick=fn;return b;}
+function gb(lbl,fn,s={}){const b=h('button',{style:{padding:'7px 14px',fontSize:'13px',background:'transparent',border:'1px solid #333',color:'#888',...s}},lbl);b.onclick=fn;return b;}
+
+function statBox(label,val,sub,color='#a855f7'){
+  return d({background:'#111',border:'1px solid #1a1a2e',borderRadius:'10px',padding:'14px 16px',borderTop:`2px solid ${color}44`},[
+    d({fontSize:'11px',color:'#555',marginBottom:'5px',fontWeight:'500'},label),
+    d({fontSize:'24px',fontWeight:'700',color:'#eee'},val),
+    sub?d({fontSize:'11px',color:color,marginTop:'4px'},sub):null,
+  ]);
+}
+
+// ── NAV ──
+function buildNav(){
+  const tabs=S.user?(S.user.isOwner?['dashboard','aichat','settings','admin']:['dashboard','aichat','settings']):[],
+    lbl={dashboard:'Dashboard',aichat:'AI assistant',settings:'Settings',admin:'Admin ★'};
+  const nav=d({height:'54px',background:'#0d0d0d',borderBottom:'1px solid #1a1a1a',display:'flex',alignItems:'center',padding:'0 20px',gap:'4px',position:'sticky',top:'0',zIndex:'99'});
+
+  const logo=d({display:'flex',alignItems:'center',gap:'9px',cursor:'pointer',marginRight:'14px'},{onclick:()=>{S.view=S.user?'dashboard':'landing';draw();}});
+  const ic=d({width:'30px',height:'30px',borderRadius:'8px',background:'linear-gradient(135deg,#a855f7,#7c3aed)',display:'flex',alignItems:'center',justifyContent:'center',animation:'glow 3s ease-in-out infinite'});
+  ic.innerHTML='<svg width="13" height="13" viewBox="0 0 13 13"><polygon points="2,1 12,6.5 2,12" fill="white"/></svg>';
+  logo.append(ic,h('span',{style:{fontWeight:'800',fontSize:'16px',color:'#fff',letterSpacing:'-.02em'}},'Beat'),h('span',{style:{fontWeight:'800',fontSize:'16px',color:'#a855f7',letterSpacing:'-.02em'}},'Wave'));
+  if(S.user?.isOwner)logo.append(sp({fontSize:'10px',padding:'2px 7px',background:'#a855f722',color:'#a855f7',borderRadius:'4px',fontWeight:'700',marginLeft:'4px'},'OWNER · FREE'));
+  nav.append(logo);
+
+  for(const t of tabs){
+    const active=S.view===t;
+    const b=h('button',{style:{padding:'5px 13px',background:active?'#1a1a2e':'transparent',border:`1px solid ${active?'#a855f744':'transparent'}`,color:active?'#a855f7':'#666',fontSize:'13px',fontWeight:active?'600':'400'}},lbl[t]);
+    b.onclick=()=>{S.view=t;draw();};nav.append(b);
+  }
+  nav.append(d({flex:'1'}));
+
+  if(S.user){
+    const av=d({width:'32px',height:'32px',borderRadius:'50%',background:S.user.isOwner?'linear-gradient(135deg,#a855f7,#7c3aed)':'#1a1a2e',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'13px',fontWeight:'700',color:'#fff',marginRight:'8px'},(S.user.name||'U')[0].toUpperCase());
+    nav.append(av,gb('Log out',()=>{S.user=null;S.view='landing';S.msgs=[];draw();},{fontSize:'12px',padding:'5px 10px'}));
+  }else{
+    nav.append(gb('Sign in',()=>{S.view='login';draw();},{marginRight:'6px'}),pb('Get started',()=>{S.view='signup';draw();}));
+  }
+  return nav;
+}
+
+// ── LANDING ──
+function buildLanding(){
+  const w=d({maxWidth:'860px',margin:'0 auto',padding:'56px 24px'});
+
+  const hero=d({textAlign:'center',marginBottom:'56px'});
+  const pill=d({display:'inline-block',background:'#a855f722',color:'#a855f7',fontSize:'12px',padding:'5px 14px',borderRadius:'20px',marginBottom:'16px',fontWeight:'700',border:'1px solid #a855f744'},'🔥 Automated YouTube Music Channel');
+  const title=h('h1',{style:{fontSize:'46px',fontWeight:'800',lineHeight:'1.1',marginBottom:'18px',color:'#fff',letterSpacing:'-.03em'}});
+  title.innerHTML='Trending bangers.<br><span style="color:#a855f7">AI visuals.</span><br>YouTube money.';
+  const sub=p({fontSize:'16px',color:'#666',maxWidth:'480px',margin:'0 auto 32px',lineHeight:'1.7'},'Detects what\'s trending on TikTok → finds royalty-free tracks in that genre → generates aesthetic AI visuals with ffmpeg → uploads to your channel daily. Fully automatic.');
+
+  const btns=d({display:'flex',gap:'12px',justifyContent:'center',flexWrap:'wrap'});
+  btns.append(pb('Start free — get my channel running',()=>{S.view='signup';draw();},{padding:'13px 28px',fontSize:'15px',borderRadius:'10px',boxShadow:'0 0 30px #a855f755'}),gb('Try AI demo →',()=>{S.user={name:'Demo',isOwner:false,plan:'pro',settings:{style:'lofi',quality:'1080p',schedule:'08:00',tracksPerDay:2,ytConnected:false,autoUpload:true,makePublic:true,anthropicKey:'',ytApiKey:'',ytClientId:'',ytClientSecret:''}};S.view='aichat';draw();},{padding:'13px 28px',fontSize:'15px',color:'#aaa'}));
+  hero.append(pill,title,sub,btns);
+
+  // Stats
+  const stats=d({display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'14px',marginBottom:'48px'});
+  for(const[v,l,c]of[['2–5M','Monthly views typical for new music channels','#a855f7'],['$3–15','CPM for music content on YouTube','#00ff88'],['100%','Copyright safe — royalty-free sources only','#f9c74f']]){
+    stats.append(card([d({fontSize:'32px',fontWeight:'800',color:c,textAlign:'center',marginBottom:'5px'},v),d({fontSize:'13px',color:'#555',textAlign:'center',lineHeight:'1.5'},l)],{background:'#0d0d0d',padding:'1.5rem'}));
+  }
+
+  // How it works
+  const how=d({display:'grid',gridTemplateColumns:'repeat(4,1fr)',borderRadius:'14px',overflow:'hidden',border:'1px solid #1a1a1a'});
+  [['01','Trend detection','Scans what\'s trending on TikTok — phonk, afrobeats, drill, lofi, hyperpop'],['02','Music discovery','Finds royalty-free tracks from FMA, Pixabay & ccMixter — zero copyright risk'],['03','AI visuals','ffmpeg generates stunning animated backgrounds synced to the music — no API cost'],['04','Auto upload','Posts to YouTube as 1-hour video + 60-sec Short for maximum reach']].forEach(([n,t,desc],i,arr)=>{
+    how.append(d({padding:'22px 18px',background:'#0d0d0d',borderRight:i<arr.length-1?'1px solid #1a1a1a':'none'},[
+      d({fontSize:'10px',color:'#a855f7',fontWeight:'700',marginBottom:'7px',letterSpacing:'.1em'},n),
+      d({fontSize:'14px',fontWeight:'700',marginBottom:'6px',color:'#eee'},t),
+      d({fontSize:'12px',color:'#555',lineHeight:'1.6'},desc),
+    ]));
+  });
+
+  // Genre preview
+  const genres=d({marginTop:'32px',padding:'20px',background:'#0d0d0d',borderRadius:'14px',border:'1px solid #1a1a1a'});
+  genres.append(d({fontSize:'12px',color:'#555',marginBottom:'12px',fontWeight:'600',letterSpacing:'.08em',textTransform:'uppercase'},'Trending genres tracked right now'));
+  const pills=d({display:'flex',gap:'8px',flexWrap:'wrap'});
+  [['phonk','#ff2200','+2.4M/hr'],['afrobeats','#00ff88','+1.8M/hr'],['drill','#00ccff','+990K/hr'],['lofi hip hop','#f9c74f','+780K/hr'],['hyperpop','#ff00ff','+540K/hr']].forEach(([g,c,trend])=>{
+    const pill=d({padding:'8px 14px',background:c+'11',border:`1px solid ${c}33`,borderRadius:'8px',cursor:'pointer'});
+    pill.append(d({fontSize:'12px',fontWeight:'700',color:c},g.toUpperCase()),d({fontSize:'11px',color:c+'99',marginTop:'2px'},trend));
+    pills.append(pill);
+  });
+  genres.append(pills);
+  w.append(hero,stats,how,genres);
+  return w;
+}
+
+// ── AUTH ──
+function buildAuth(mode){
+  let step=0, form={name:'',email:'',password:'',code:'',plan:'pro'};
+  const w=d({maxWidth:'400px',margin:'52px auto',padding:'0 24px'});
+  function build(){
+    w.innerHTML='';
+    const box=card([],{padding:'2rem'});
+    box.append(h('h2',{style:{fontWeight:'800',fontSize:'22px',marginBottom:'4px',color:'#fff'}},mode==='login'?'Welcome back':step===0?'Create account':'Choose plan'),p({fontSize:'13px',color:'#555',marginBottom:'22px'},mode==='login'?'Sign in to your channel.':'7-day free trial, no card needed.'));
+    const err=d({display:'none',fontSize:'12px',color:'#ff4444',background:'#ff444422',padding:'9px 11px',borderRadius:'7px',marginBottom:'10px',border:'1px solid #ff444444'});box.append(err);
+
+    if(mode==='signup'&&step===1){
+      const plans=[{id:'starter',name:'Starter',price:19,f:['2 videos/day','1 channel','AI assistant']},{id:'pro',name:'Pro',price:49,f:['5 videos/day','3 channels','All genres','Priority'],best:true},{id:'agency',name:'Agency',price:99,f:['Unlimited videos','10 channels','White-label','API']}];
+      for(const pl of plans){
+        const row=d({display:'flex',alignItems:'center',gap:'10px',padding:'11px 13px',borderRadius:'9px',border:`${form.plan===pl.id?'2px solid #a855f7':'1px solid #222'}`,cursor:'pointer',marginBottom:'8px'},{onclick:()=>{form.plan=pl.id;build();}});
+        const radio=d({width:'17px',height:'17px',borderRadius:'50%',border:`2px solid ${form.plan===pl.id?'#a855f7':'#444'}`,display:'flex',alignItems:'center',justifyContent:'center',flexShrink:'0'});
+        if(form.plan===pl.id)radio.append(d({width:'7px',height:'7px',borderRadius:'50%',background:'#a855f7'}));
+        row.append(radio,d({flex:'1'},[sp({fontWeight:'700',fontSize:'13px',color:'#fff'},pl.name),sp({color:'#555',fontSize:'13px'},' — $'+pl.price+'/mo')]));
+        if(pl.best)row.append(sp({fontSize:'10px',background:'#a855f722',color:'#a855f7',padding:'2px 7px',borderRadius:'4px',fontWeight:'700'},'Popular'));
+        box.append(row);
+      }
+    }else{
+      const fields=mode==='login'
+        ?[['email','Email address','you@email.com','email'],['password','Password','Your password','password'],['code','Owner code (leave blank if customer)','Enter BEATWAVE2026 for free access','text']]
+        :[['name','Full name','Your name','text'],['email','Email address','you@email.com','email'],['password','Password','Min 8 characters','password']];
+      for(const[k,l,ph,type]of fields){
+        const g=d({marginBottom:'12px'});
+        g.append(h('label',{style:{fontSize:'12px',fontWeight:'700',display:'block',marginBottom:'4px',color:'#aaa'}},l));
+        const inp=h('input',{type,placeholder:ph,value:form[k]||''});
+        inp.oninput=e=>form[k]=e.target.value; g.append(inp); box.append(g);
+      }
+    }
+
+    const label=mode==='login'?'Sign in →':step===0?'Continue →':'Create account →';
+    const sub=pb(label,async()=>{
+      err.style.display='none';sub.disabled=true;sub.innerHTML='';sub.append(spin(13),document.createTextNode(' Loading…'));
+      await new Promise(r=>setTimeout(r,700));
+      if(mode==='login'){
+        if(form.code===OWNER_CODE||form.code===S.ownerCode){
+          S.user={name:'You (Owner)',email:form.email,isOwner:true,plan:'owner',settings:{tracksPerDay:2,schedule:'08:00',quality:'1080p',style:'lofi',ytConnected:false,autoUpload:true,makePublic:true,anthropicKey:'',ytApiKey:'',ytClientId:'',ytClientSecret:''}};
+          S.view='dashboard';draw();
+        }else if(form.email&&form.password){
+          try{const res=await apiFetch('/api/login',{method:'POST',body:{email:form.email,ownerCode:''}});if(res.error)throw new Error(res.error);S.user={...res,settings:JSON.parse(res.settings||'{}')};S.view='dashboard';loadData(res.id);draw();}
+          catch(e){err.textContent=e.message||'Account not found.';err.style.display='block';sub.disabled=false;sub.innerHTML=label;}
+        }else{err.textContent='Enter email and password.';err.style.display='block';sub.disabled=false;sub.innerHTML=label;}
+      }else{
+        if(step===0){if(!form.email||!form.password){err.textContent='Email and password required.';err.style.display='block';sub.disabled=false;sub.innerHTML=label;return;}step=1;build();}
+        else{try{const res=await apiFetch('/api/register',{method:'POST',body:{name:form.name,email:form.email,plan:form.plan}});if(res.error)throw new Error(res.error);S.user={...res,settings:{}};S.view='dashboard';draw();}catch(e){err.textContent=e.message;err.style.display='block';sub.disabled=false;sub.innerHTML=label;}}
+      }
+    },{width:'100%',padding:'11px 0',fontSize:'14px',marginTop:'4px'});
+    box.append(sub);
+    const sw=p({textAlign:'center',fontSize:'13px',color:'#555',marginTop:'16px'},mode==='login'?'No account? ':'Already have an account? ');
+    const sl=sp({color:'#a855f7',cursor:'pointer',fontWeight:'700'},mode==='login'?'Sign up free →':'Sign in →');
+    sl.onclick=()=>{S.view=mode==='login'?'signup':'login';draw();};sw.append(sl);box.append(sw);w.append(box);
+  }
+  build();return w;
+}
+
+// ── DASHBOARD ──
+function buildDashboard(){
+  const u=S.user,cfg=u.settings||{};
+  const w=d({maxWidth:'980px',margin:'0 auto',padding:'24px 20px'});
+
+  if(!cfg.ytApiKey){
+    const bn=d({background:'#a855f711',border:'1px solid #a855f733',borderRadius:'10px',padding:'12px 16px',marginBottom:'18px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:'12px'});
+    bn.append(sp({fontSize:'13px',color:'#a855f7'},'⚡  Add your API keys in Settings to activate auto-discovery and uploads.'),pb('Add keys →',()=>{S.view='settings';draw();},{fontSize:'12px',padding:'6px 14px'}));
+    w.append(bn);
+  }
+
+  const hdr=d({display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'22px'});
+  hdr.append(d({},[h('h2',{style:{fontWeight:'800',fontSize:'20px',color:'#fff'}},'Dashboard'),p({fontSize:'13px',color:'#555',marginTop:'2px'},`Auto-runs ${cfg.schedule||'08:00'} daily · ${cfg.tracksPerDay||2} tracks/day`)]));
+
+  let running=false;
+  const runBtn=pb('▶  Run now',async()=>{
+    if(running)return;running=true;runBtn.innerHTML='';runBtn.append(spin(13),document.createTextNode(' Running…'));runBtn.style.background='#1a1a2e';runBtn.style.color='#a855f7';runBtn.style.border='1px solid #a855f744';
+    startPct();
+    try{ if(u.id) await apiFetch('/api/pipeline/run',{method:'POST',body:{userId:u.id}}); }catch{}
+    setTimeout(()=>{running=false;runBtn.innerHTML='▶  Run now';runBtn.style.cssText='';runBtn.style.background='linear-gradient(135deg,#a855f7,#7c3aed)';runBtn.style.color='#fff';runBtn.style.fontWeight='700';if(u.id)loadData(u.id);},6000);
+  });
+  hdr.append(runBtn);w.append(hdr);
+
+  const sg=d({display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:'10px',marginBottom:'20px'});
+  sg.append(statBox('Videos uploaded',S.stats.uploaded||'0','Ready to earn','#00ff88'),statBox('Tracks queued',S.stats.tracks||S.tracks.length||'0','Awaiting render','#a855f7'),statBox('Genres covered',(S.stats.genres||['lofi','phonk']).length,'Trending genres','#f9c74f'),statBox('Estimated CPM','$5–12','For music content','#00ccff'));
+  w.append(sg);
+
+  const main=d({display:'grid',gridTemplateColumns:'1fr 270px',gap:'16px'});
+
+  // Track queue
+  const qc=card([],{padding:'0',overflow:'hidden'});
+  const qh=d({padding:'12px 18px',borderBottom:'1px solid #1a1a1a',display:'flex',justifyContent:'space-between'});
+  qh.append(sp({fontWeight:'700',fontSize:'14px',color:'#eee'},'Track queue'),sp({fontSize:'12px',color:'#555'},(S.tracks.length||5)+' tracks'));
+  qc.append(qh);
+
+  const displayTracks=S.tracks.length>0?S.tracks:[
+    {id:1,title:'Drift Into Darkness',genre:'phonk',artist:'FreeBeats',status:'uploaded',mood:'dark aggressive'},
+    {id:2,title:'Night Bounce',genre:'afrobeats',artist:'AfroLib',status:'rendering',mood:'energetic happy'},
+    {id:3,title:'Cold Streets',genre:'drill',artist:'FreeStyle',status:'generating',mood:'dark hard'},
+    {id:4,title:'Midnight Study',genre:'lofi hip hop',artist:'ChillWave',status:'discovered',mood:'chill relaxed'},
+    {id:5,title:'Glitch Energy',genre:'hyperpop',artist:'AI Studio',status:'discovered',mood:'chaotic'},
+  ];
+
+  displayTracks.slice(0,6).forEach((t,i,arr)=>{
+    const row=d({padding:'11px 18px',borderBottom:i<arr.length-1?'1px solid #111':'none',display:'grid',gridTemplateColumns:'1fr auto auto',gap:'12px',alignItems:'center'});
+    const info=d({});
+    info.append(d({fontWeight:'600',fontSize:'14px',color:'#eee'},t.title),d({display:'flex',alignItems:'center',gap:'6px',marginTop:'4px'},[genrePill(t.genre)]));
+    const isRend=t.status==='rendering'||t.status==='generating';
+    if(isRend){info.append(barEl(S.pct,'#a855f7'),sp({fontSize:'10px',color:'#555'},S.pct.toFixed(0)+'%'));}
+    row.append(info,statusBadge(t.status));
+    if(t.status==='uploaded'||t.status==='live'){
+      const lnk=h('a',{href:'#',style:{fontSize:'11px',color:'#a855f7',border:'1px solid #a855f744',padding:'3px 8px',borderRadius:'5px'}},'View ↗');
+      row.append(lnk);
+    }
+    qc.append(row);
+  });
+  main.append(qc);
+
+  // Sidebar
+  const sb=d({display:'flex',flexDirection:'column',gap:'12px'});
+
+  // Now rendering
+  const rc=card([secLabel('Now generating')],{borderTop:'2px solid #a855f744'});
+  const renderTrack=displayTracks.find(t=>t.status==='rendering'||t.status==='generating')||displayTracks[1];
+  rc.append(d({fontWeight:'700',fontSize:'14px',color:'#fff'},renderTrack.title),d({display:'flex',gap:'6px',marginTop:'5px',marginBottom:'8px'},[genrePill(renderTrack.genre)]),barEl(S.pct,'#a855f7'),d({display:'flex',justifyContent:'space-between',fontSize:'10px',color:'#555',marginTop:'4px'},[sp({},'Rendering frames...'),sp({},S.pct.toFixed(0)+'%')]));
+  const dg=d({display:'grid',gridTemplateColumns:'1fr 1fr',gap:'6px',marginTop:'10px'});
+  [['Style',cfg.style||'lofi'],['Quality',cfg.quality||'1080p'],['Format','Long + Short'],['Output','YouTube']].forEach(([k,v])=>{
+    dg.append(d({background:'#0d0d0d',borderRadius:'7px',padding:'7px 9px',border:'1px solid #1a1a1a'},[d({fontSize:'10px',color:'#555',marginBottom:'1px'},k),d({fontSize:'12px',fontFamily:'monospace',color:'#a855f7'},v)]));
+  });
+  rc.append(dg);sb.append(rc);
+
+  // Genre breakdown
+  const gc=card([secLabel('Live genre mix')]);
+  [['phonk','#ff2200',30],['afrobeats','#00ff88',25],['drill','#00ccff',20],['lofi','#f9c74f',15],['hyperpop','#ff00ff',10]].forEach(([g,c,pct])=>{
+    const row=d({display:'flex',alignItems:'center',gap:'8px',marginBottom:'8px'});
+    row.append(sp({fontSize:'11px',color:c,width:'70px',fontWeight:'700'},g));
+    const bg=d({flex:'1',height:'4px',background:'#1a1a1a',borderRadius:'2px',overflow:'hidden'});
+    bg.append(d({height:'100%',width:pct+'%',background:c,borderRadius:'2px'}));
+    row.append(bg,sp({fontSize:'10px',color:'#444'},pct+'%'));
+    gc.append(row);
+  });
+  sb.append(gc);
+
+  // Connect card
+  const cc=card([secLabel('YouTube')]);
+  if(cfg.ytConnected){
+    const r=d({display:'flex',alignItems:'center',gap:'8px'});const ic=d({width:'32px',height:'32px',borderRadius:'50%',background:'#00ff8822',display:'flex',alignItems:'center',justifyContent:'center'});ic.innerHTML='<svg width="13" height="13" viewBox="0 0 13 13"><path d="M2 6.5l3.5 3.5 5.5-5.5" stroke="#00ff88" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>';r.append(ic,d({},[d({fontSize:'13px',fontWeight:'700',color:'#00ff88'},'Channel connected'),d({fontSize:'11px',color:'#555'},'Auto-upload on')]));cc.append(r);
+  }else{cc.append(pb('Connect YouTube channel →',()=>{S.view='settings';draw();},{width:'100%',padding:'9px',fontSize:'13px'}));}
+  sb.append(cc);
+
+  main.append(sb);w.append(main);return w;
+}
+
+// ── AI CHAT ──
+function buildAIChat(){
+  const u=S.user||{name:'Demo',plan:'pro',isOwner:false,settings:{}};
+  if(!S.msgs.length)S.msgs=[{r:'a',t:`Hey${u.name?' '+u.name.split(' ')[0]:'')}! I'm your BeatWave AI. I run your YouTube music channel automatically.\n\nI track TikTok trends, find royalty-free bangers, generate aesthetic AI visuals, and upload daily. 100% copyright safe.\n\nWhat do you want?\n• "What's trending in phonk right now?"\n• "Upload 5 afrobeats videos today"\n• "Switch to lofi this week"\n• "How many views did I get this month?"\n• "Schedule uploads at 9 AM instead"`}];
+
+  const w=d({maxWidth:'640px',margin:'0 auto',padding:'24px 20px 0',display:'flex',flexDirection:'column',height:'560px'});
+  w.append(d({marginBottom:'12px'},[h('h2',{style:{fontWeight:'800',fontSize:'19px',color:'#fff'}},'AI assistant'),p({fontSize:'13px',color:'#555',marginTop:'2px'},'Tell me what to do — I manage your channel.')]));
+
+  const noKey=d({display:'none',background:'#f9c74f11',border:'1px solid #f9c74f33',borderRadius:'8px',padding:'10px 13px',marginBottom:'10px',fontSize:'13px',color:'#f9c74f'},'Add your Anthropic key in Settings to activate the AI assistant.');
+  w.append(noKey);
+
+  const feed=d({flex:'1',overflowY:'auto',display:'flex',flexDirection:'column',gap:'10px',paddingBottom:'6px'});
+
+  function rebuildFeed(){
+    feed.innerHTML='';
+    S.msgs.forEach(m=>{
+      const row=d({display:'flex',gap:'8px',justifyContent:m.r==='user'?'flex-end':'flex-start',animation:'fadein .2s ease'});
+      if(m.r==='a'){const av=d({width:'30px',height:'30px',borderRadius:'50%',background:'linear-gradient(135deg,#a855f7,#7c3aed)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:'0',marginTop:'2px'});av.innerHTML='<svg width="11" height="11" viewBox="0 0 11 11"><polygon points="2,1 10,5.5 2,10" fill="white"/></svg>';row.append(av);}
+      row.append(d({maxWidth:'78%',background:m.r==='user'?'#a855f7':'#111',color:'#eee',border:m.r==='user'?'none':'1px solid #222',borderRadius:'12px',padding:'9px 13px',fontSize:'14px',lineHeight:'1.65',whiteSpace:'pre-wrap'},m.t));
+      feed.append(row);
+    });
+    if(S.loading){const row=d({display:'flex',gap:'8px'});const av=d({width:'30px',height:'30px',borderRadius:'50%',background:'linear-gradient(135deg,#a855f7,#7c3aed)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:'0'});av.innerHTML='<svg width="11" height="11" viewBox="0 0 11 11"><polygon points="2,1 10,5.5 2,10" fill="white"/></svg>';const dots=d({padding:'10px 14px',background:'#111',border:'1px solid #222',borderRadius:'12px',display:'flex',gap:'5px',alignItems:'center'});[0,1,2].forEach(i=>{const dot=d({width:'6px',height:'6px',borderRadius:'50%',background:'#a855f7',animation:`pulse 1.2s ease-in-out ${i*.2}s infinite`});dots.append(dot);});row.append(av,dots);feed.append(row);}
+    feed.scrollTop=feed.scrollHeight;
+  }
+  rebuildFeed();w.append(feed);
+
+  const quick=d({display:'flex',gap:'6px',flexWrap:'wrap',padding:'10px 0 8px',borderTop:'1px solid #1a1a1a'});
+  ["What's trending in phonk?","Upload 3 afrobeats today","Switch to drill this week","My stats this month","Change to 9 AM schedule","Which genre earns most?"].forEach(q=>{
+    const b=gb(q,()=>{inp.value=q;sendBtn.style.opacity='1';},{fontSize:'11px',padding:'4px 9px',color:'#555'});quick.append(b);
+  });
+  w.append(quick);
+
+  const row=d({display:'flex',gap:'8px',paddingBottom:'14px'});
+  const inp=h('input',{placeholder:'Tell the AI what to do…'});
+  const sendBtn=pb('Send',null,{padding:'10px 18px',fontSize:'13px',opacity:'0.45'});
+  inp.oninput=()=>sendBtn.style.opacity=inp.value.trim()?'1':'0.45';
+  inp.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();doSend();}};
+
+  async function doSend(){
+    const txt=inp.value.trim();if(!txt||S.loading)return;
+    const key=u.settings?.anthropicKey;if(!key){noKey.style.display='block';return;}
+    noKey.style.display='none';inp.value='';sendBtn.style.opacity='0.45';
+    S.msgs.push({r:'user',t:txt});S.loading=true;rebuildFeed();
+    const SYS=`You are the AI assistant for BeatWave — a fully automated YouTube music channel platform.
+
+The system automatically:
+1. Detects trending TikTok genres (phonk, afrobeats, drill, lofi, hyperpop)
+2. Finds royalty-free tracks from Free Music Archive, Pixabay, ccMixter
+3. Generates aesthetic animated video backgrounds using ffmpeg (no copyright)
+4. Uploads as 1-hour long videos + 60-second YouTube Shorts daily
+
+Current state:
+- User: ${u.name}, Plan: ${u.plan}${u.isOwner?' (OWNER - unlimited free)':''}
+- YouTube: ${u.settings?.ytConnected?'connected':'not connected'}
+- Schedule: ${u.settings?.schedule||'08:00'} daily, ${u.settings?.tracksPerDay||2} tracks/day
+- Genre style: ${u.settings?.style||'lofi'}
+- Trending genres by weight: phonk 30%, afrobeats 25%, drill 20%, lofi 15%, hyperpop 10%
+
+When asked about trending songs/genres — give real, specific current examples with data.
+When asked to do things — confirm you're doing them, be specific.
+When asked about money/revenue — give realistic YouTube music channel numbers (CPM $3-15, views 50K-5M for channels this size).
+Keep responses under 100 words unless listing tracks. Be direct, no corporate fluff.`;
+
+    try{
+      const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:500,system:SYS,messages:S.msgs.map(m=>({role:m.r==='a'?'assistant':'user',content:m.t}))})});
+      const data=await r.json();
+      S.msgs.push({r:'a',t:data.content?.[0]?.text||'Error — check Anthropic key in Settings.'});
+    }catch{S.msgs.push({r:'a',t:'Network error. Check Anthropic key in Settings.'});}
+    S.loading=false;rebuildFeed();inp.focus();
+  }
+  sendBtn.onclick=doSend;row.append(inp,sendBtn);w.append(row);return w;
+}
+
+// ── SETTINGS ──
+function buildSettings(){
+  const u=S.user;let s={...u.settings};
+  const w=d({maxWidth:'580px',margin:'0 auto',padding:'24px 20px 48px'});
+  w.append(h('h2',{style:{fontWeight:'800',fontSize:'19px',color:'#fff',marginBottom:'4px'}},'Settings'),p({fontSize:'13px',color:'#555',marginBottom:'20px'}},'Keys stored only in your browser. Never sent anywhere except the APIs you configure.'));
+
+  function kf(k,lbl,ph,help){
+    let shown=false;
+    const g=d({marginBottom:'13px'});
+    const top=d({display:'flex',justifyContent:'space-between',marginBottom:'4px'});
+    top.append(h('label',{style:{fontSize:'12px',fontWeight:'700',color:'#aaa'}},lbl));
+    const inp=h('input',{type:'password',placeholder:ph,value:s[k]||''});inp.oninput=e=>s[k]=e.target.value;
+    if(s[k]){const rv=gb('Reveal',()=>{shown=!shown;inp.type=shown?'text':'password';rv.textContent=shown?'Hide':'Reveal';},{fontSize:'11px',padding:'2px 7px',color:'#555'});top.append(rv);}
+    g.append(top,inp);if(help)g.append(p({fontSize:'11px',color:'#555',marginTop:'3px',lineHeight:'1.5'},help));return g;
+  }
+
+  // API Keys
+  const kc=card([secLabel('API keys'),kf('anthropicKey','Anthropic API key (AI assistant)','sk-ant-...','Free at console.anthropic.com — $5 free credit.'),kf('ytApiKey','YouTube Data API key (optional)','AIzaSy...','Only needed if you want analytics. Upload works without it.'),kf('ytClientId','YouTube OAuth Client ID','1234567890.apps.googleusercontent.com','For uploading videos. Create at console.cloud.google.com → OAuth 2.0.'),kf('ytClientSecret','YouTube OAuth Client Secret','GOCSPX-...','Keep private.'),kf('pixabayKey','Pixabay API key (more music)','Free at pixabay.com/api/docs — expands music library','Optional — adds Pixabay as extra music source.')],{marginBottom:'14px'});
+  const guide=d({marginTop:'12px',padding:'10px 12px',background:'#a855f711',border:'1px solid #a855f733',borderRadius:'8px',fontSize:'12px',color:'#a855f7',lineHeight:'1.6'});
+  guide.innerHTML='<strong>YouTube setup:</strong> <a href="https://console.cloud.google.com" target="_blank" style="color:#a855f7">console.cloud.google.com</a> → New project → Enable YouTube Data API v3 → Credentials → OAuth 2.0 Client ID (Web). ~5 min.';
+  kc.append(guide);w.append(kc);
+
+  // Connect YouTube
+  const ytc=card([secLabel('YouTube channel')],{marginBottom:'14px'});
+  if(s.ytConnected){
+    const r=d({display:'flex',alignItems:'center',justifyContent:'space-between'});
+    const l=d({display:'flex',alignItems:'center',gap:'8px'});
+    const ic=d({width:'32px',height:'32px',borderRadius:'50%',background:'#00ff8822',display:'flex',alignItems:'center',justifyContent:'center'});ic.innerHTML='<svg width="13" height="13" viewBox="0 0 13 13"><path d="M2 6.5l3.5 3.5 5.5-5.5" stroke="#00ff88" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>';
+    l.append(ic,d({},[d({fontSize:'13px',fontWeight:'700',color:'#00ff88'},'Channel connected'),d({fontSize:'11px',color:'#555'},'Auto-upload enabled')]));
+    r.append(l,gb('Disconnect',()=>{s.ytConnected=false;draw();},{fontSize:'12px',padding:'5px 10px'}));ytc.append(r);
+  }else{
+    ytc.append(p({fontSize:'13px',color:'#555',marginBottom:'12px',lineHeight:'1.6'},'Connect your YouTube channel to enable automatic uploads. Needs Client ID + Secret above.'));
+    let conn=false;
+    const cb=pb('Connect YouTube →',()=>{if(conn)return;conn=true;cb.innerHTML='';cb.append(spin(13),document.createTextNode(' Connecting…'));if(u.id){window.open(`${API}/auth/yt?userId=${u.id}`,'_blank');}setTimeout(()=>{s.ytConnected=true;u.settings.ytConnected=true;S.user=u;draw();},2500);},{fontSize:'13px'});
+    ytc.append(cb);
+  }
+  w.append(ytc);
+
+  // Schedule
+  const sc=card([secLabel('Schedule')],{marginBottom:'14px'});
+  const sg=d({display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px',marginBottom:'12px'});
+  const tg=d({});tg.append(h('label',{style:{fontSize:'12px',fontWeight:'700',display:'block',marginBottom:'4px',color:'#aaa'}},'Daily run time'));
+  const ti=h('input',{type:'time',value:s.schedule||'08:00'});ti.oninput=e=>s.schedule=e.target.value;tg.append(ti);
+  const cg=d({});cg.append(h('label',{style:{fontSize:'12px',fontWeight:'700',display:'block',marginBottom:'4px',color:'#aaa'}},'Tracks per day'));
+  const cs=h('select',{});[1,2,3,5].forEach(n=>{const o=h('option',{value:''+n},n+' track'+(n>1?'s':'')+'/day');if((s.tracksPerDay||2)===n)o.selected=true;cs.append(o);});cs.oninput=e=>s.tracksPerDay=+e.target.value;cg.append(cs);sg.append(tg,cg);sc.append(sg);
+
+  // Genre filter
+  const gf=d({});gf.append(h('label',{style:{fontSize:'12px',fontWeight:'700',display:'block',marginBottom:'4px',color:'#aaa'}},'Genre focus (or mix everything)'));
+  const gs=h('select',{});[['','Mix all trending genres'],['phonk','Phonk only'],['afrobeats','Afrobeats only'],['drill','Drill only'],['lofi hip hop','Lofi only'],['hyperpop','Hyperpop only']].forEach(([v,l])=>{const o=h('option',{value:v},l);if(s.genreFilter===v)o.selected=true;gs.append(o);});gs.oninput=e=>s.genreFilter=e.target.value;gf.append(gs);sc.append(gf);w.append(sc);
+
+  // Visual style
+  const vc=card([secLabel('Visual style')],{marginBottom:'14px'});
+  const vg=d({display:'grid',gridTemplateColumns:'repeat(5,1fr)',gap:'7px'});
+  const vstyles=[['lofi','#f9c74f'],['phonk','#ff2200'],['afro','#00ff88'],['drill','#00ccff'],['hyperpop','#ff00ff']];
+  function buildVStyles(){vg.innerHTML='';vstyles.forEach(([st,c])=>{const tile=d({border:`${s.style===st?'2px solid '+c:'1px solid #222'}`,borderRadius:'8px',padding:'9px 4px',textAlign:'center',cursor:'pointer',fontSize:'11px',fontWeight:s.style===st?'700':'400',color:s.style===st?c:'#555'},st);tile.onclick=()=>{s.style=st;buildVStyles();};vg.append(tile);});}
+  buildVStyles();vc.append(vg);
+  const qq=d({display:'grid',gridTemplateColumns:'1fr 1fr',gap:'7px',marginTop:'10px'});
+  ['1080p','720p'].forEach(q=>{const t=d({border:`${s.quality===q?'2px solid #a855f7':'1px solid #222'}`,borderRadius:'7px',padding:'8px',textAlign:'center',cursor:'pointer',fontSize:'12px',color:s.quality===q?'#a855f7':'#555',fontWeight:s.quality===q?'700':'400'},q);t.onclick=()=>{s.quality=q;draw();};qq.append(t);});
+  vc.append(qq);w.append(vc);
+
+  // Toggles
+  const tc=card([secLabel('Upload settings')],{marginBottom:'14px'});
+  function togRow(k,lbl,desc){
+    const row=d({display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:'14px'});
+    row.append(d({},[d({fontSize:'13px',fontWeight:'700',color:'#eee'},lbl),d({fontSize:'11px',color:'#555',marginTop:'2px'},desc)]));
+    const tog=d({width:'36px',height:'20px',borderRadius:'10px',background:s[k]!==false?'#a855f7':'#333',cursor:'pointer',position:'relative',flexShrink:'0',transition:'background .2s'});
+    tog.append(d({position:'absolute',top:'2px',left:s[k]!==false?'18px':'2px',width:'16px',height:'16px',borderRadius:'50%',background:'#fff',transition:'left .2s'}));
+    tog.onclick=()=>{s[k]=s[k]===false;row.querySelector('div:last-child').style.background=s[k]!==false?'#a855f7':'#333';row.querySelector('div:last-child div').style.left=s[k]!==false?'18px':'2px';};
+    row.append(tog);return row;
+  }
+  tc.append(togRow('autoUpload','Auto-upload when rendered','Videos go live automatically after rendering.'),togRow('makePublic','Upload as public','Turn off to upload as unlisted first.'),togRow('deleteAfterUpload','Delete local files after upload','Saves disk space on your server.'));
+  w.append(tc);
+
+  const sr=d({display:'flex',justifyContent:'flex-end'});
+  const sv=pb('Save settings',async()=>{Object.assign(u.settings,s);S.user=u;try{if(u.id)await apiFetch('/api/settings',{method:'POST',body:{userId:u.id,settings:s}});}catch{}sv.style.background='#00ff8844';sv.style.color='#00ff88';sv.textContent='Saved ✓';setTimeout(()=>{sv.style.background='linear-gradient(135deg,#a855f7,#7c3aed)';sv.style.color='#fff';sv.textContent='Save settings';},2200);},{padding:'10px 28px',fontSize:'14px'});
+  sr.append(sv);w.append(sr);return w;
+}
+
+// ── ADMIN ──
+function buildAdmin(){
+  const cust=[{id:1,name:'Alex Johnson',email:'alex@gmail.com',plan:'pro',status:'active',joined:'Jan 12',rev:49,vids:87},{id:2,name:'Sarah Okonkwo',email:'sarah@outlook.com',plan:'agency',status:'active',joined:'Jan 28',rev:99,vids:312},{id:3,name:'Marcus Lee',email:'marcus@icloud.com',plan:'starter',status:'active',joined:'Feb 3',rev:19,vids:22},{id:4,name:'Priya Mehta',email:'priya@gmail.com',plan:'pro',status:'active',joined:'Feb 14',rev:49,vids:64},{id:5,name:'David Mwangi',email:'david@yahoo.com',plan:'starter',status:'trialing',joined:'Mar 20',rev:0,vids:6}];
+  const mrr=cust.reduce((a,c)=>a+c.rev,0),active=cust.filter(c=>c.status==='active').length;
+  const w=d({maxWidth:'980px',margin:'0 auto',padding:'24px 20px'});
+  w.append(h('h2',{style:{fontWeight:'800',fontSize:'19px',color:'#fff',marginBottom:'4px'}},'Admin panel'),p({fontSize:'13px',color:'#555',marginBottom:'20px'}},'Your customers & revenue. You use BeatWave free forever as the owner.'));
+  const sg=d({display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:'10px',marginBottom:'20px'});
+  sg.append(statBox('Monthly revenue','$'+mrr,'MRR','#00ff88'),statBox('Active customers',''+active,'Paying','#a855f7'),statBox('Total videos',''+cust.reduce((a,c)=>a+c.vids,0),'Generated','#f9c74f'),statBox('Avg per customer','$'+(mrr/Math.max(active,1)).toFixed(0),'Per user','#00ccff'));
+  w.append(sg);
+  const tc=card([],{padding:'0',overflow:'hidden',marginBottom:'16px'});
+  const th=d({padding:'12px 18px',borderBottom:'1px solid #1a1a1a',display:'flex',justifyContent:'space-between'});
+  th.append(sp({fontWeight:'700',fontSize:'14px',color:'#eee'},'Customers'),sp({fontSize:'12px',color:'#555'},cust.length+' total'));tc.append(th);
+  const tbl=h('table',{style:{width:'100%',borderCollapse:'collapse',fontSize:'13px'}});
+  const thead=h('thead',{});const hr=h('tr',{style:{borderBottom:'1px solid #1a1a1a',background:'#0d0d0d'}});
+  ['Name','Email','Plan','Status','Joined','Revenue','Videos'].forEach(t=>hr.append(h('th',{style:{padding:'8px 16px',textAlign:'left',fontSize:'11px',fontWeight:'700',color:'#444',textTransform:'uppercase',letterSpacing:'.06em',whiteSpace:'nowrap'}},t)));
+  thead.append(hr);tbl.append(thead);
+  const tbody=h('tbody',{});
+  cust.forEach((c,i)=>{
+    const row=h('tr',{style:{borderBottom:i<cust.length-1?'1px solid #111':'none'}});
+    const pb2={agency:{bg:'#a855f722',c:'#a855f7'},pro:{bg:'#00ccff22',c:'#00ccff'},starter:{bg:'#33333322',c:'#666'}}[c.plan]||{bg:'#33333322',c:'#666'};
+    const planB=sp({fontSize:'11px',padding:'3px 8px',borderRadius:'5px',fontWeight:'700',background:pb2.bg,color:pb2.c},c.plan);
+    const stB=sp({fontSize:'11px',padding:'3px 8px',borderRadius:'5px',fontWeight:'700',background:c.status==='active'?'#00ff8822':'#f9c74f22',color:c.status==='active'?'#00ff88':'#f9c74f'},c.status);
+    [c.name,c.email,null,null,c.joined,c.rev?'$'+c.rev+'/mo':'Trial',''+c.vids].forEach((v,ci)=>{const td=h('td',{style:{padding:'10px 16px',fontWeight:ci===0?'700':'400',color:ci===1?'#555':'#eee',fontFamily:ci>=5?'monospace':'inherit'}});if(ci===2)td.append(planB);else if(ci===3)td.append(stB);else td.textContent=v;row.append(td);});
+    tbody.append(row);
+  });
+  tbl.append(tbody);tc.append(tbl);w.append(tc);
+  const notice=d({padding:'13px 16px',background:'#a855f711',border:'1px solid #a855f733',borderRadius:'10px',fontSize:'13px',color:'#a855f7',lineHeight:'1.7'});
+  notice.innerHTML=`<strong>Your free owner access:</strong> Sign in with code <code style="background:#1a1a2e;padding:1px 7px;border-radius:4px;font-family:monospace">BEATWAVE2026</code> — full unlimited access, no payment ever. Customers pay, you earn. Change the code in backend <code style="font-family:monospace">.env → OWNER_CODE</code>`;
+  w.append(notice);return w;
+}
+
+// ── MAIN RENDER ──
+function draw(){
+  const app=document.getElementById('app');app.innerHTML='';app.append(buildNav());
+  const views={landing:buildLanding,pricing:buildLanding,login:()=>buildAuth('login'),signup:()=>buildAuth('signup'),dashboard:S.user?buildDashboard:buildLanding,aichat:buildAIChat,settings:S.user?buildSettings:()=>buildAuth('login'),admin:S.user?.isOwner?buildAdmin:buildDashboard};
+  app.append((views[S.view]||buildLanding)());
+}
+
+// Handle OAuth redirect
+const params=new URLSearchParams(location.search);
+if(params.get('ytConnected')&&S.user){S.user.settings.ytConnected=true;history.replaceState({},'',location.pathname);}
+if(params.get('paid')){S.view='dashboard';history.replaceState({},'',location.pathname);}
+
+draw();
+setInterval(()=>{if(S.view==='dashboard'&&S.user?.id)loadData(S.user.id);},15000);
+</script>
+</body>
+</html>

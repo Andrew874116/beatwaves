@@ -1,0 +1,11 @@
+[phases.setup]
+nixPkgs = ["nodejs_18", "ffmpeg", "dejavu_fonts"]
+
+[phases.install]
+cmds = ["npm install"]
+
+[phases.build]
+cmds = ["mkdir -p videos music public", "cp -n ../frontend/index.html public/index.html || true"]
+
+[start]
+cmd = "node server.js"
